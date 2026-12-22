@@ -24,7 +24,8 @@
   var reason = '';
 
   function playing() {
-    return !!root.Player && !!Player.url;
+    // Nella schermata del player anche senza stream: durante il cambio canale per un attimo non c'è.
+    return (!!root.Player && !!Player.url) || App.current() === App.screens.player;
   }
 
   function stopPlayback() {

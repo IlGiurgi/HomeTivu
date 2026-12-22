@@ -181,7 +181,10 @@
       if (command.action === 'play' && !item) return;
       if (command.action !== 'play' && command.action !== 'stop') return;
       root.App.reset('launcher', {}); // chiude player e riquadri aperti
-      if (!item) return;
+      if (!item) {
+        if (root.MiniPlayer) root.MiniPlayer.close(); // il canale può essere nel riquadro: la Home lo lascerebbe andare
+        return;
+      }
       if (item.type !== 'live') return root.App.show('player', { playlist: [item], index: 0 });
       root.App.loadSection('live').then(function (data) {
         var same = data.items.filter(function (it) { return it.categoryId === item.categoryId; });

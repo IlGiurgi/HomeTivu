@@ -53,7 +53,8 @@
   var USER_AGENTS = { vlc: 'VLC/3.0.20 LibVLC/3.0.20', smarters: 'IPTVSmartersPro' };
   var userAgent = ''; // '' = quello del sistema
   var lastStatus = 0; // ultimo codice HTTP letto sullo stream dopo un errore (0 = sconosciuto)
-  var probedUrl = ''; // stream di cui si è già letto il codice HTTP in questo episodio d'errore: non si richiede di nuovo
+  var probedFor = ''; // contenuto per cui si è già letto il codice HTTP in questo episodio d'errore: non si richiede di nuovo
+  var cancelProbe = null; // chiude la lettura del codice HTTP in corso
 
   var sources = []; // [{url, label}]: il contenuto scelto e i suoi feed alternativi
   var sourceIndex = 0;
@@ -103,6 +104,10 @@
       var hadStream = !!this.url;
       this.stop();
       sources = [{ url: url, label: '' }];
+      if (probedFor !== url) { // altro contenuto: l'esito dell'errore precedente non lo riguarda
+        probedFor = '';
+        lastStatus = 0;
+      }
       isLive = !!live;
       if (!hadStream) {
         openSource(startAt || 0);
@@ -322,6 +327,7 @@
   }
 
   function closeEngine() {
+    if (cancelProbe) cancelProbe();
     if (avplay) {
       // stop e close separati: se stop() rifiuta (player non in riproduzione) close() deve comunque liberare la connessione.
       try {
@@ -341,16 +347,21 @@
     }
   }
 
+  /** Legge solo il codice HTTP dello stream. È una connessione come le altre: conta nel tetto e nella pausa tra aperture. */
   function probeStatus(url) {
+    root.OpenLimit.record(Date.now());
     return new Promise(function (resolve) {
       var xhr;
       var done = false;
       function finish(status) {
         if (done) return;
         done = true;
+        cancelProbe = null;
+        lastCloseAt = Date.now();
         try { xhr.abort(); } catch (e) { /* già chiusa */ }
         resolve(status);
       }
+      cancelProbe = function () { finish(0); };
       try {
         xhr = new root.XMLHttpRequest();
         xhr.open('GET', url, true);
@@ -359,7 +370,7 @@
         xhr.send();
         setTimeout(function () { finish(0); }, 8000);
       } catch (e) {
-        resolve(0);
+        finish(0);
       }
     });
   }
@@ -405,7 +416,7 @@
 
   function onPrepared() {
     lastStatus = 0;
-    probedUrl = '';
+    probedFor = '';
     watch.prepared = true;
     watch.bufferingSince = 0;
     watch.lastProgress = Date.now();
@@ -433,20 +444,24 @@
     note('stream riavviato (tentativo ' + (attempt + 1) + '): ' + message);
     var resumeAt = resumePoint();
     var failedAt = Date.now();
+    var failedUrl = sources[sourceIndex].url; // prima dell'eventuale passaggio al feed alternativo
     var delay = RETRY_DELAYS[attempt];
     attempt++;
     // Se il server ha già risposto 403/429 (limite di connessioni), cambiare feed aprirebbe altre connessioni: si resta.
     var switched = attempt > 1 && sources.length > 1 && lastStatus !== 403 && lastStatus !== 429;
     if (switched) sourceIndex = (sourceIndex + 1) % sources.length;
-    var failedUrl = sources[sourceIndex].url;
     closeEngine(); // prima si chiude la connessione, poi si interroga il server: mai due connessioni insieme
     var mine = session;
     // Il codice HTTP del provider si legge a parte e finisce nella cronologia; con 403/429 si aspetta di più.
-    // Una sola volta per stream e per episodio d'errore: ogni lettura è una connessione in più verso il provider.
+    // Una sola volta per episodio d'errore, dopo la pausa e solo se il tetto di aperture lo permette: ogni lettura è una
+    // connessione in più verso il provider.
     var probed = Promise.resolve();
-    if (probedUrl !== failedUrl) {
-      probedUrl = failedUrl;
-      probed = probeStatus(failedUrl).then(function (status) {
+    if (!probedFor && !root.OpenLimit.wait(failedAt)) {
+      probedFor = sources[0].url;
+      probed = new Promise(function (resolve) { setTimeout(resolve, SWITCH_GAP_MS); }).then(function () {
+        return session === mine && sources.length ? probeStatus(failedUrl) : 0;
+      }).then(function (status) {
+        if (session !== mine) return;
         lastStatus = status;
         if (status) note('risposta del server: HTTP ' + status + (status === 403 ? ' (accesso negato o limite di connessioni)' : ''));
       });

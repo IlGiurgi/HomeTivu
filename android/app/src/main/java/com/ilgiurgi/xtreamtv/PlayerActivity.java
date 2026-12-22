@@ -60,6 +60,8 @@ public class PlayerActivity extends AppCompatActivity {
     static final String RESULT_ERROR = "error";
 
     private static final int MAX_LIVE_RETRIES = 3;
+    // I tentativi ripartono da zero solo dopo una visione regolare: un canale che parte e cade subito non va riaperto all'infinito.
+    private static final long STABLE_MS = 30000;
     // Attese crescenti tra un tentativo e l'altro: riaprire subito lascia ancora aperta la connessione di prima
     // e il provider (limite di 1-2 connessioni) risponde 403 o blocca l'IP.
     private static final long[] RETRY_DELAYS_MS = {2000, 4000, 8000};
@@ -78,6 +80,7 @@ public class PlayerActivity extends AppCompatActivity {
     private TextView titleView;
     private boolean live;
     private int liveRetries;
+    private final Runnable markStable = () -> liveRetries = 0;
     private int lastHttpStatus;
     private String lastError;
     private GestureDetector swipeDetector;
@@ -121,12 +124,17 @@ public class PlayerActivity extends AppCompatActivity {
             @Override
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY) {
-                    liveRetries = 0;
                     lastHttpStatus = 0;
+                    handler.removeCallbacks(markStable);
+                    handler.postDelayed(markStable, STABLE_MS);
                 }
                 if (state == Player.STATE_ENDED) {
-                    if (live) retryLive();
-                    else finishWithResult();
+                    if (!live) {
+                        finishWithResult();
+                    } else {
+                        lastError = "diretta interrotta";
+                        retryLiveOrGiveUp(MAX_LIVE_RETRIES);
+                    }
                 }
             }
 
@@ -142,13 +150,7 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 boolean limited = lastHttpStatus == 403 || lastHttpStatus == 429;
                 // 403/429 e 404 non passano da soli: un solo nuovo tentativo, poi ci si ferma.
-                if (live && liveRetries < (limited || lastHttpStatus == 404 ? 1 : MAX_LIVE_RETRIES)) {
-                    // Le dirette IPTV cadono spesso per qualche secondo: si riprova da soli.
-                    retryLive();
-                } else {
-                    Toast.makeText(PlayerActivity.this,
-                            "Impossibile riprodurre (" + lastError + ")", Toast.LENGTH_LONG).show();
-                }
+                retryLiveOrGiveUp(limited || lastHttpStatus == 404 ? 1 : MAX_LIVE_RETRIES);
             }
         });
 
@@ -177,6 +179,16 @@ public class PlayerActivity extends AppCompatActivity {
                 finishWithResult();
             }
         });
+    }
+
+    /** Le dirette IPTV cadono spesso per qualche secondo: si riprova da soli, ma non oltre `maxRetries` volte di fila. */
+    private void retryLiveOrGiveUp(int maxRetries) {
+        handler.removeCallbacks(markStable);
+        if (live && liveRetries < maxRetries) {
+            retryLive();
+        } else {
+            Toast.makeText(this, "Impossibile riprodurre (" + lastError + ")", Toast.LENGTH_LONG).show();
+        }
     }
 
     /** Riapre lo stesso canale dopo una pausa (errore o chiusura da parte del server). */

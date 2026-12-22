@@ -11,11 +11,16 @@
 
   var HEARTBEAT_MS = 5 * 60000;
   var OFF = 'spento';
+  // Home Assistant spento o token rifiutato: si riprova con pause crescenti, mai subito.
+  var RETRY_MIN_MS = 5000;
+  var RETRY_MAX_MS = 5 * 60000;
 
   var last = null; // ultimo stato inviato {state, attributes}
   var lastJson = '';
   var lastSent = 0;
   var sending = false;
+  var retryTimer = null;
+  var retryDelay = RETRY_MIN_MS;
 
   /** Nome del modello della TV in minuscolo (ue49mu6500), per distinguere un sensore per TV. */
   function deviceSlug() {
@@ -37,7 +42,9 @@
   function send(force) {
     if (!last || sending || !enabled()) return;
     var json = JSON.stringify(last);
-    if (!force && json === lastJson) return;
+    if (!force && (json === lastJson || retryTimer)) return; // in attesa dopo un errore: il nuovo tentativo manderà lo stato più recente
+    clearTimeout(retryTimer);
+    retryTimer = null;
     sending = true;
     // "aggiornato" cambia a ogni invio (anche al battito): il telefono lo usa per capire se la TV è ancora viva.
     // Non entra nel confronto "è cambiato?" (json), altrimenti ogni controllo sembrerebbe una novità.
@@ -45,9 +52,16 @@
     Home.request('/api/states/' + entityId, payload).then(function () {
       lastJson = json;
       lastSent = Date.now();
-    }, function () { /* Home Assistant non raggiungibile: si riprova al prossimo cambio o battito */ }).then(function () {
       sending = false;
-      if (last && JSON.stringify(last) !== lastJson) send(false); // cambiato mentre si inviava
+      retryDelay = RETRY_MIN_MS;
+      if (JSON.stringify(last) !== lastJson) send(false); // cambiato mentre si inviava
+    }, function () {
+      sending = false;
+      retryTimer = setTimeout(function () {
+        retryTimer = null;
+        send(false);
+      }, retryDelay);
+      retryDelay = Math.min(RETRY_MAX_MS, retryDelay * 2);
     });
   }
 

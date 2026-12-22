@@ -18,6 +18,7 @@
   var MOBILE_MAX_SHORT_SIDE = 600;
 
   var lastBackAt = 0;
+  var guardSeq = 0; // richieste di apertura del player in attesa del controllo sulla TV: vale solo l'ultima
 
   /** Converte i dati grezzi Xtream in oggetti uniformi usati da liste, preferiti e player. */
   var normalizers = {
@@ -63,7 +64,9 @@
       // la seconda connessione: non si apre il player e si avvisa.
       if (name === 'player' && !Platform.isTV && Home.configured() && !(params && params.guarded)) {
         var self = this;
+        var seq = ++guardSeq;
         Remote.tvPlaying().then(function (tv) {
+          if (seq !== guardSeq) return; // doppio tocco: il player si apre una volta sola
           if (tv) {
             UI.toast('La TV sta guardando "' + tv.state + '": con due connessioni il provider ti blocca. ' +
               'Usa "Comanda la TV" o ferma prima la TV.', 7000);
@@ -83,6 +86,7 @@
 
     /** Dopo il login: Home a riquadri sulla TV, altrove direttamente la lista (sezione di "Apri all'avvio"). */
     openHome: function () {
+      if (root.FavSync) root.FavSync.start();
       this.reset(Platform.isTV ? 'launcher' : 'browse', { boot: true });
     },
 
@@ -332,7 +336,6 @@
       return;
     }
     UI.withLoader(App.login(account)).then(function () {
-      if (root.FavSync) root.FavSync.start();
       App.openHome();
     }, function (err) {
       App.show('login', { account: account, error: err.message });
